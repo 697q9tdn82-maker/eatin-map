@@ -49,19 +49,6 @@ function queryIdsOf(store) {
   return [store.place_id, ...(store.legacy_ids || [])];
 }
 
-// 前回見ていた地図の位置（次に開いたときにそこから表示する）
-const LAST_VIEW_KEY = "lastMapViewV1";
-function readLastView() {
-  try {
-    const v = JSON.parse(localStorage.getItem(LAST_VIEW_KEY) || "null");
-    if (v && Number.isFinite(v.lat) && Number.isFinite(v.lng)) return v;
-  } catch { /* 読めなくても問題なし */ }
-  return null;
-}
-function saveLastView(lat, lng, zoom) {
-  try { localStorage.setItem(LAST_VIEW_KEY, JSON.stringify({ lat, lng, zoom })); } catch { /* 保存できなくても問題なし */ }
-}
-
 // 「いつもの駅」（よく使う場所を最大3つ、この端末に保存）
 const FAV_KEY = "favPlacesV1";
 const MAX_FAVS = 3;
@@ -546,56 +533,15 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // URL指定なしで開いたとき：
-  //   ① 位置情報を「すでに許可済み」の人 → 現在地へ移動（許可の確認画面は出さない）
-  //   ② それ以外 → 前回見ていた場所へ移動
-  //   どちらも、その場所のコンビニをすぐ表示する（店舗マスタから読むだけなので料金はかからない）
-  //   初めての人（前回の場所がない）は、何も表示せず検索を待つ
+  // URL指定なしで開いたときは、毎回トップの状態（まだ何も検索していない画面）から始める。
+  // 現在地や前回見ていた場所へは自動で移動しない（「現在地から探す」「いつもの駅」から選んでもらう）
   useEffect(() => {
-    // 以前の仕組み（Googleの検索結果を端末に保存）の残りを片付ける
-    try { localStorage.removeItem("placesCacheV1"); } catch { /* 消せなくても問題なし */ }
-    if (initialLat && initialLng) return;
-    let cancelled = false;
-
-    const showAround = (lat, lng) => {
-      setSearchCenter({ lat, lng });
-      searchPlaces(lat, lng);
-    };
-    const goLastView = () => {
-      const v = readLastView();
-      if (!v || cancelled) return;
-      setMapCenter({ lat: v.lat, lng: v.lng });
-      setMapZoom(v.zoom || 15);
-      showAround(v.lat, v.lng);
-    };
-
-    (async () => {
-      let granted = false;
-      try {
-        const status = await navigator.permissions?.query({ name: "geolocation" });
-        granted = status?.state === "granted";
-      } catch { /* 確認できないブラウザでは前回の位置を使う */ }
-      if (cancelled) return;
-      if (!granted || !navigator.geolocation) { goLastView(); return; }
-      navigator.geolocation.getCurrentPosition(
-        pos => {
-          if (cancelled) return;
-          const { latitude: lat, longitude: lng, accuracy } = pos.coords;
-          setMapCenter({ lat, lng });
-          setMapZoom(16);
-          setMyLocation({ lat, lng, accuracy });
-          startTracking();
-          showAround(lat, lng);
-        },
-        () => goLastView(),
-        { enableHighAccuracy: false, timeout: 8000, maximumAge: 5 * 60 * 1000 }
-      );
-    })();
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    try {
+      localStorage.removeItem("placesCacheV1");  // 以前の仕組み（Googleの検索結果を端末に保存）の残り
+      localStorage.removeItem("lastMapViewV1");  // 以前の「前回見ていた場所から表示」の残り
+    } catch { /* 消せなくても問題なし */ }
   }, []);
 
-  // 地図を動かし終わったら、その位置を覚えておく（次回はここから表示）
   // いま地図に表示している範囲（中心と、表示範囲に合わせた検索半径）
   const getViewArea = useCallback(() => {
     const map = mapRef.current;
@@ -611,12 +557,6 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
     }
     return { lat, lng, radius };
   }, []);
-
-  // 地図が止まったとき：位置を覚えておく（次回はここから表示）
-  const handleIdle = useCallback(() => {
-    const view = getViewArea();
-    if (view) saveLastView(view.lat, view.lng, mapRef.current.getZoom());
-  }, [getViewArea]);
 
   // 店舗を選んで地図をその店へ移動する（一覧・おすすめから使う）
   const focusStore = useCallback((store) => {
@@ -942,7 +882,6 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
             zoom={mapZoom}
             options={mapOptions}
             onLoad={map => { mapRef.current = map; }}
-            onIdle={handleIdle}
           >
             {filtered.map(store => (
               <OverlayView
