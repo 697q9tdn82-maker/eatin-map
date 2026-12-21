@@ -47,6 +47,9 @@ export default function Terms() {
           <p style={{ fontSize: "14px", color: "#555", margin: 0, lineHeight: 1.9 }}>本規約は必要に応じて変更することがあります。変更後も本サービスを利用した場合、変更後の規約に同意したものとみなします。</p>
         </div>
 
+        {/* 駅の位置データの利用条件（CC BY 4.0）で必要な表記。消さないこと */}
+        <p style={{ fontSize: "12px", color: "#999", margin: "0 0 16px", lineHeight: 1.8 }}>駅の位置情報は「国土数値情報（鉄道データ）（国土交通省）」を加工して作成しています（<a href="https://creativecommons.org/licenses/by/4.0/deed.ja" target="_blank" rel="noopener noreferrer" style={{ color: "#999" }}>CC BY 4.0</a>）。</p>
+
       </div>
     </div>
   );

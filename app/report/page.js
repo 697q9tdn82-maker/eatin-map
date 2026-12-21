@@ -73,14 +73,14 @@ function buildStats(rows) {
   // 月別の投稿数（人の投稿のみ）
   const monthly = {};
   for (const r of rows) {
-    if (r.source === "ai" || !r.createdAt) continue;
+    if (r.source === "ai" || r.detailOnly || !r.createdAt) continue;
     const m = String(r.createdAt).slice(0, 7);
     monthly[m] = (monthly[m] || 0) + 1;
   }
 
   return {
-    totalPosts: rows.length,
-    humanPosts: rows.filter(r => r.source !== "ai").length,
+    totalPosts: rows.filter(r => !r.detailOnly).length,
+    humanPosts: rows.filter(r => r.source !== "ai" && !r.detailOnly).length,
     aiPosts: rows.filter(r => r.source === "ai").length,
     storeCount: known.length,
     yesCount: yes.length,

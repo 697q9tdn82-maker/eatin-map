@@ -9,7 +9,7 @@
 //   node scripts/build-stations.mjs --dry     → 結果を表示するだけ（保存しない）
 //
 // 材料:
-//   station_coords.js      … 駅名と位置（約1,100駅）
+//   data/station-master.json … 全国の駅名と位置（約9,000駅。scripts/build-station-master.mjs が作る）
 //   data/stores/*.json     … 店舗マスタ
 //   Firestore の投稿       … 人の投稿だけを数える（AI推定・推定情報は数えない）
 // ============================================================
@@ -17,7 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHAINS, distanceMeters } from "../lib/store-core.js";
+import { CHAINS, distanceMeters, DETAIL_COMMENT } from "../lib/store-core.js";
 import { HANDPICKED_AREAS } from "../lib/areas.js";
 import { AUTO_STATIONS as PREVIOUS } from "../data/stations.js";
 
@@ -35,10 +35,8 @@ const NEAR_EXISTING = 500;   // 既存のエリアや、もっと確認の多い
 const MAX_STATIONS = 300;
 
 // ---- 駅の一覧 ----
-const stationSrc = fs.readFileSync(path.join(ROOT, "station_coords.js"), "utf8");
-const stations = [...stationSrc.matchAll(/"([^"]+)":\s*\{\s*lat:\s*([\d.]+),\s*lng:\s*([\d.]+)/g)]
-  .map(m => ({ name: m[1], lat: parseFloat(m[2]), lng: parseFloat(m[3]) }))
-  .filter(s => s.lat > 24 && s.lat < 46 && s.lng > 122 && s.lng < 146);
+const stations = JSON.parse(fs.readFileSync(path.join(ROOT, "data", "station-master.json"), "utf8")).stations
+  .map(([name, lat, lng]) => ({ name, lat, lng }));
 
 // ---- 店舗マスタ ----
 const stores = [];
@@ -57,7 +55,7 @@ const res = await fetch(`https://firestore.googleapis.com/v1/projects/${PROJECT}
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ structuredQuery: {
     from: [{ collectionId: "verifications" }],
-    select: { fields: ["placeId", "hasEatIn", "source", "createdAt"].map(f => ({ fieldPath: f })) },
+    select: { fields: ["placeId", "hasEatIn", "source", "comment", "createdAt"].map(f => ({ fieldPath: f })) },
   } }),
 });
 if (!res.ok) {
@@ -73,7 +71,7 @@ if (rows.length < 100) {
 // 店ごとに人の投稿で多数決 → 有無が決まった店（あり・なし）の集合
 const votes = new Map();
 for (const f of rows) {
-  if (f.source?.stringValue === "ai") continue;
+  if (f.source?.stringValue === "ai" || f.comment?.stringValue === DETAIL_COMMENT) continue;
   const pid = f.placeId?.stringValue;
   const has = f.hasEatIn?.booleanValue;
   if (!pid || typeof has !== "boolean") continue;
@@ -91,7 +89,9 @@ console.log(`投稿 ${rows.length}件（AI推定を含む）→ 人が確認し�
 
 // ---- 駅ごとに数える ----
 const PREF_RE = /^(東京都|北海道|京都府|大阪府|.{2,3}県)/;
-const previous = new Set(PREVIOUS.map(s => s.name));
+// 前回も載っていた駅か（同じ名前の駅が別の県にもあるので、位置も見る）
+const baseName = n => n.replace(/（.*）$/, "");
+const previousOf = st => PREVIOUS.find(p => baseName(p.name) === st.name && distanceMeters(p.lat, p.lng, st.lat, st.lng) < 2000);
 const handpicked = Object.values(HANDPICKED_AREAS);
 
 const candidates = [];
@@ -102,7 +102,7 @@ for (const st of stations) {
   if (near.length < MIN_STORES) continue;
   const confirmed = near.filter(s => known.has(s.id)).length;
   const yes = near.filter(s => knownYes.has(s.id)).length;
-  if (confirmed < (previous.has(st.name) ? MIN_TO_KEEP : MIN_TO_ADD) || yes < MIN_YES) continue;
+  if (confirmed < (previousOf(st) ? MIN_TO_KEEP : MIN_TO_ADD) || yes < MIN_YES) continue;
   // 都道府県：まわりの店の住所でいちばん多いもの
   const prefCount = {};
   for (const s of near) { const m = s.addr.match(PREF_RE); if (m) prefCount[m[1]] = (prefCount[m[1]] || 0) + 1; }
@@ -118,6 +118,17 @@ for (const c of candidates) {
   if (picked.some(p => distanceMeters(p.lat, p.lng, c.lat, c.lng) < NEAR_EXISTING)) continue;
   picked.push(c);
   if (picked.length >= MAX_STATIONS) break;
+}
+
+// 同じ名前の駅が2つ以上あるとき（大塚（東京）と大塚（広島）など）は、後から入るほうに県名を付ける。
+// ページのURLが駅名なので、名前が重なると片方が消えてしまう。前回から載っている駅の名前は変えない
+const usedNames = new Set(handpicked.map(a => a.name));
+const prevNames = new Map(picked.map(p => [p, previousOf(p)?.name]).filter(([, n]) => n));
+for (const n of prevNames.values()) usedNames.add(n);
+for (const p of picked) {
+  if (prevNames.has(p)) { p.name = prevNames.get(p); continue; }
+  if (usedNames.has(p.name)) p.name = `${p.name}（${p.pref.replace(/[都府県]$/, "")}）`;
+  usedNames.add(p.name);
 }
 picked.sort((a, b) => a.pref.localeCompare(b.pref, "ja") || a.name.localeCompare(b.name, "ja"));
 
