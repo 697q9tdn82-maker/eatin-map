@@ -6,6 +6,7 @@ import { GoogleMap, useJsApiLoader, OverlayView, Circle } from "@react-google-ma
 import { firestore } from "../lib/firebase";
 import { AREAS } from "../lib/areas";
 import { storesNear } from "../lib/store-tiles";
+import { DETAIL_COMMENT, isDetailOnly } from "../lib/store-core";
 import SupportLink from "./components/SupportLink";
 
 // ============================================================
@@ -208,6 +209,11 @@ function lastConfirmed(store) {
 // 一覧から投稿できるのは、今いる場所からこの距離（m）以内の店だけ（行っていない店への投稿を防ぐ）
 const LIST_REPORT_RANGE = 300;
 
+// 近くに座れる店がないとき、「少し先の座れる店」を探す範囲（m）・調べる店の上限・一度に調べる数
+const FAR_RADIUS = 3000;
+const FAR_MAX = 240;
+const FAR_STEP = 60;
+
 // 投稿の席数：1〜300の整数だけ受け付ける（それ以外は「不明」扱い）
 function cleanSeats(v) {
   const n = parseInt(v, 10);
@@ -231,6 +237,31 @@ function MapCanvas({ center, zoom, options, onLoad, onIdle, children }) {
     <GoogleMap mapContainerStyle={{ width: "100%", height: "100%" }} center={center} zoom={zoom} options={options} onLoad={onLoad} onIdle={onIdle}>
       {children}
     </GoogleMap>
+  );
+}
+
+// 「あった」を押した直後に、席数・コンセント・Wi-Fiを聞く小さな部品（答えなくてもOK）
+const SEAT_CHOICES = [[4, "〜5席"], [8, "6〜10席"], [15, "11〜20席"], [25, "21席以上"]];
+function DetailAsk({ sent, onSend }) {
+  const [seats, setSeats] = useState(null);
+  const [outlet, setOutlet] = useState(false);
+  const [wifi, setWifi] = useState(false);
+  if (sent) return <div style={{ background: "#e8f5e9", borderRadius: 12, padding: "10px 12px", marginBottom: 8, fontSize: "12px", color: "#2d6a4f", fontWeight: 700, textAlign: "center" }}>🙌 くわしい情報もありがとうございます！</div>;
+  const chip = on => ({ flex: "1 1 auto", padding: "8px 10px", borderRadius: 20, border: `1.5px solid ${on ? "#1e88e5" : "#ddd"}`, background: on ? "#1e88e5" : "#fff", color: on ? "#fff" : "#555", fontSize: "12px", fontWeight: 700, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" });
+  const ready = seats !== null || outlet || wifi;
+  return (
+    <div style={{ background: "#f0f7ff", border: "1.5px solid #bbdefb", borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
+      <div style={{ fontSize: "12px", fontWeight: 800, color: "#0d5ca8", marginBottom: 6 }}>🪑 席は何席くらいありましたか？<span style={{ fontWeight: 600, color: "#7a9cbd" }}>（だいたいでOK）</span></div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+        {SEAT_CHOICES.map(([n, label]) => <button key={n} aria-pressed={seats === n} onClick={() => setSeats(seats === n ? null : n)} style={chip(seats === n)}>{label}</button>)}
+      </div>
+      <div style={{ fontSize: "12px", fontWeight: 800, color: "#0d5ca8", marginBottom: 6 }}>あったものを押してください</div>
+      <div style={{ display: "flex", gap: 6 }}>
+        <button aria-pressed={outlet} onClick={() => setOutlet(!outlet)} style={chip(outlet)}>🔌 コンセント</button>
+        <button aria-pressed={wifi} onClick={() => setWifi(!wifi)} style={chip(wifi)}>📶 Wi-Fi</button>
+      </div>
+      {ready && <button onClick={() => onSend({ seats, outlet, wifi })} style={{ width: "100%", marginTop: 10, padding: "10px", borderRadius: 10, border: "none", background: "#0d5ca8", color: "#fff", fontSize: "13px", fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>送る</button>}
+    </div>
   );
 }
 
@@ -293,6 +324,9 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
   const compassOnRef = useRef(false);                    // 方位（コンパス）を受け取っているか
   const [recentPosts, setRecentPosts] = useState([]);
   const [justReported, setJustReported] = useState(null);
+  const [detailSentId, setDetailSentId] = useState(null);  // くわしい情報（席数など）を送り終えた店
+  const [loadedKey, setLoadedKey] = useState("");          // 投稿の読み込みまで終わった店の顔ぶれ
+  const [farSeat, setFarSeat] = useState(null);            // 近くに座れる店がないときの「少し先の座れる店」 { key, store, dist }
   const [linkCopied, setLinkCopied] = useState(false);
   const [textSearching, setTextSearching] = useState(false);
   const [filterOutlet, setFilterOutlet] = useState(false);
@@ -317,9 +351,7 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
 
   // 投稿（イートイン有無など）をFirestoreから読み込む。表示中の店舗分だけをまとめて取得する
   // 以前の投稿はGoogleの店舗IDにひもづいているので、今の店舗IDと以前のIDの両方で探して1店にまとめる
-  const loadFirestoreData = useCallback(async (targets) => {
-    if (!targets || targets.length === 0) return;
-    try {
+  const fetchVerifications = useCallback(async (targets) => {
       const owner = {}; // 問い合わせに使うID → 店舗ID
       for (const s of targets) for (const id of queryIdsOf(s)) owner[id] = s.place_id;
       const ids = Object.keys(owner);
@@ -339,19 +371,28 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
           (verMap[storeId] ||= []).push({ ...data, docId: d.id });
         });
       }
+      return verMap;
+  }, []);
+
+  const loadFirestoreData = useCallback(async (targets, key) => {
+    if (!targets || targets.length === 0) return;
+    try {
+      const verMap = await fetchVerifications(targets);
       setStores(prev => prev.map(s => {
-        const vers = sortByCreated(verMap[s.place_id] || s.verifications || []);
+        const all = sortByCreated(verMap[s.place_id] || s.verifications || []);
+        const vers = all.filter(v => !isDetailOnly(v)); // 「くわしい情報」だけの投稿は、席数などにだけ使う
         return {
           ...s,
           verifications: vers,
           hasEatIn: aggregateEatIn(vers, s.official_eatin ? true : s.hasEatIn),
-          outlet: s.outlet || vers.some(v => v.outlet === true),
-          wifi: s.wifi || vers.some(v => v.wifi === true),
-          seats: s.seats ?? [...vers].reverse().find(v => v.seats != null)?.seats ?? null,
+          outlet: s.outlet || all.some(v => v.outlet === true),
+          wifi: s.wifi || all.some(v => v.wifi === true),
+          seats: s.seats ?? [...all].reverse().find(v => v.seats != null)?.seats ?? null,
         };
       }));
+      setLoadedKey(key);
     } catch (e) { console.error("Firestore読み込みエラー:", e); }
-  }, []);
+  }, [fetchVerifications]);
 
   useEffect(() => { storesRef.current = stores; }, [stores]);
 
@@ -365,8 +406,34 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
   // 表示する店の顔ぶれが変わったら（または同じ場所を探し直したら）、その店の投稿を読み込む
   const storeIdsKey = stores.map(s => s.place_id).sort().join("|");
   useEffect(() => {
-    if (storesRef.current.length > 0) loadFirestoreData(storesRef.current);
+    if (storesRef.current.length > 0) loadFirestoreData(storesRef.current, storeIdsKey);
   }, [storeIdsKey, refreshTick, loadFirestoreData]);
+
+  // 表示中の店に「座れる店」が1つもないときは、範囲を広げて少し先の座れる店を1つ探す（最大3km）
+  // 近い順に少しずつ投稿を調べ、見つかったところでやめる（読み込みを増やしすぎないため）
+  const noSeatNearby = loadedKey !== "" && loadedKey === storeIdsKey && !stores.some(s => s.hasEatIn === true);
+  const farBase = searchCenter || myLocation;
+  const farLat = farBase?.lat ?? null, farLng = farBase?.lng ?? null;
+  useEffect(() => {
+    if (!noSeatNearby || farLat === null) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const shown = new Set(storeIdsKey.split("|"));
+        const rest = (await storesNear(farLat, farLng, FAR_RADIUS, FAR_MAX + shown.size)).filter(s => !shown.has(s.place_id));
+        for (let i = 0; i < rest.length && !cancelled; i += FAR_STEP) {
+          const group = rest.slice(i, i + FAR_STEP);
+          const verMap = await fetchVerifications(group);
+          const hit = group.find(s => aggregateEatIn((verMap[s.place_id] || []).filter(v => !isDetailOnly(v)), s.official_eatin ? true : null) === true);
+          if (!hit) continue;
+          const human = (verMap[hit.place_id] || []).some(v => v.source !== "ai");
+          if (!cancelled) setFarSeat({ key: storeIdsKey, store: hit, estimate: !human, dist: calcDistance(farLat, farLng, hit.lat, hit.lng) });
+          return;
+        }
+      } catch (e) { console.error("少し先の座れる店の検索エラー:", e); }
+    })();
+    return () => { cancelled = true; };
+  }, [noSeatNearby, farLat, farLng, storeIdsKey, fetchVerifications]);
 
   // 店を選んだら、その店の「助かった！」の数を読み込む（詳細パネルでしか使わないので、選んだ店の分だけ）
   const selectedId = selected?.place_id || null;
@@ -401,10 +468,15 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
   const loadRecentPosts = useCallback(async () => {
     try {
       const F = await firestore();
-      const q = F.query(F.collection(F.db, "verifications"), F.orderBy("createdAt", "desc"), F.limit(15));
+      const q = F.query(F.collection(F.db, "verifications"), F.orderBy("createdAt", "desc"), F.limit(20));
       const snap = await F.getDocs(q);
       // 人の投稿だけを新しい順に最大10件（AI推定は「みんなの投稿」には出さない）
-      const list = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.source !== "ai").slice(0, 10);
+      const posts = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.source !== "ai");
+      // 「くわしい情報」だけの投稿は、同じ店の投稿に席数などを足して1件にまとめる
+      const list = posts.filter(p => !isDetailOnly(p)).slice(0, 10).map(p => {
+        const d = posts.find(x => isDetailOnly(x) && x.placeId === p.placeId);
+        return d && p.hasEatIn ? { ...p, seats: p.seats ?? d.seats, outlet: p.outlet || d.outlet, wifi: p.wifi || d.wifi } : p;
+      });
       if (list.length > 0) setRecentPosts(list); // 通信が不安定で空が返ってきても、表示中の一覧は消さない
     } catch (e) { console.error(e); }
   }, []);
@@ -723,6 +795,31 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
     } catch (e) { console.error(e); }
   };
 
+  // 「あった」のあとに聞いた席数・コンセント・Wi-Fiを送る
+  const handleDetailReport = async (store, { seats, outlet, wifi }) => {
+    setDetailSentId(store.place_id);
+    setStores(prev => prev.map(s => s.place_id !== store.place_id ? s : { ...s, seats: seats ?? s.seats, outlet: outlet || s.outlet, wifi: wifi || s.wifi }));
+    try {
+      const F = await firestore();
+      await F.addDoc(F.collection(F.db, "verifications"), {
+        placeId: store.place_id, placeName: store.name, hasEatIn: true,
+        outlet, wifi, seats: cleanSeats(seats), comment: DETAIL_COMMENT, createdAt: new Date(),
+      });
+      loadRecentPosts();
+    } catch (e) { console.error(e); }
+  };
+
+  // 少し先の座れる店へ移動して、その店を選んだ状態にする（距離の基準は元の場所のまま）
+  const goFarSeat = ({ store }) => {
+    notifyUserSearch();
+    setPlaceLabel(null);
+    setMapEnabled(true);
+    pendingSelectRef.current = store.place_id;
+    setMapCenter({ lat: store.lat, lng: store.lng });
+    mapRef.current?.panTo({ lat: store.lat, lng: store.lng });
+    searchPlaces(store.lat, store.lng);
+  };
+
   const filtered = stores.filter(s => {
     if (filterEatIn && !s.hasEatIn) return false;
     if (filterVerified && (!s.verifications || s.verifications.length === 0)) return false;
@@ -969,6 +1066,14 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
           </button>
         )}
 
+        {/* 近くに座れる店がないとき：少し先の座れる店を案内する */}
+        {noSeatNearby && farSeat?.key === storeIdsKey && !selected && !showList && !loading && (
+          <button onClick={() => goFarSeat(farSeat)} style={{ position: "absolute", top: 52, left: 12, maxWidth: "calc(100% - 24px)", background: "#fff", color: "#333", border: "1.5px solid #1e88e5", borderRadius: 14, padding: "8px 14px", boxShadow: "0 2px 10px rgba(0,0,0,0.15)", cursor: "pointer", zIndex: 5, textAlign: "left", fontFamily: "inherit" }}>
+            <div style={{ fontSize: "11px", color: "#888", fontWeight: 700 }}>このあたりで座れる店は、まだ見つかっていません</div>
+            <div style={{ fontSize: "12.5px", color: "#1e88e5", fontWeight: 800, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>🪑 {formatDistance(farSeat.dist)}先に{farSeat.estimate ? "ありそう" : "あります"}：{farSeat.store.name} →</div>
+          </button>
+        )}
+
       </div>
 
       {/* 店舗詳細パネル（下から出てくる） */}
@@ -1000,7 +1105,7 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
 
             {/* タグ */}
             <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginBottom: 10 }}>
-              {selected.hasEatIn && selected.seats && <span style={{ fontSize: "11px", background: "#f0f0f0", borderRadius: 20, padding: "2px 8px", color: "#555" }}>🪑 {selected.seats}席</span>}
+              {selected.hasEatIn && selected.seats && <span style={{ fontSize: "11px", background: "#f0f0f0", borderRadius: 20, padding: "2px 8px", color: "#555" }}>🪑 約{selected.seats}席</span>}
               {selected.outlet && <span style={{ fontSize: "11px", background: "#e3f2fd", borderRadius: 20, padding: "2px 8px", color: "#0077b6" }}>🔌 コンセント</span>}
               {selected.wifi && <span style={{ fontSize: "11px", background: "#e8f5e9", borderRadius: 20, padding: "2px 8px", color: "#2d6a4f" }}>📶 Wi-Fi</span>}
             </div>
@@ -1012,6 +1117,7 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
                 <div style={{ padding: "12px", borderRadius: 12, background: "#f5f5f5", textAlign: "center", fontSize: "13px", color: "#aaa", fontWeight: 700, marginBottom: 8 }}>✅ 投稿済みです（1店舗1回まで）</div>
                 {justReported?.storeId === selected.place_id && (
                   <>
+                    {justReported.hasEatIn && <DetailAsk key={selected.place_id} sent={detailSentId === selected.place_id} onSend={d => handleDetailReport(selected, d)} />}
                     <NextStoreSuggest list={suggestNext(selected)} origin={selected} onPick={focusStore} />
                     <button onClick={() => shareOnX(justReported.storeName, justReported.hasEatIn)} style={{ width: "100%", padding: "11px", borderRadius: 12, border: "none", background: "#000", color: "#fff", fontWeight: 700, fontSize: "13px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
                       𝕏 Xでシェアする
@@ -1098,7 +1204,7 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
                       <div style={{ fontSize: "13px", fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{post.placeName}</div>
                       <div style={{ fontSize: "11px", color: post.hasEatIn ? "#2d6a4f" : "#999", fontWeight: 600, marginTop: 1 }}>
                         {post.hasEatIn ? "イートインあり" : "イートインなし"}
-                        {post.seats ? `・${post.seats}席` : ""}{post.outlet ? "・🔌" : ""}{post.wifi ? "・📶" : ""}
+                        {post.seats ? `・約${post.seats}席` : ""}{post.outlet ? "・🔌" : ""}{post.wifi ? "・📶" : ""}
                       </div>
                       {comment && !DEFAULT_COMMENTS.has(comment) && (
                         <div style={{ fontSize: "12px", color: "#555", marginTop: 3, lineHeight: 1.5 }}>💬 {comment}</div>
@@ -1202,11 +1308,14 @@ export default function EatInFinder({ initialLat = null, initialLng = null, init
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: "13px", fontWeight: 700, color: "#1a1a1a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</div>
                       <div style={{ fontSize: "11px", color: "#999", marginTop: 1 }}>
-                        {[s.seats ? `🪑${s.seats}席` : "", s.outlet ? "🔌" : "", s.wifi ? "📶" : "", confirmed ? (timeAgo(confirmed) === "たった今" ? "たった今確認" : `${timeAgo(confirmed)}に確認`) : ""].filter(Boolean).join("　")}
+                        {[s.seats ? `🪑約${s.seats}席` : "", s.outlet ? "🔌" : "", s.wifi ? "📶" : "", confirmed ? (timeAgo(confirmed) === "たった今" ? "たった今確認" : `${timeAgo(confirmed)}に確認`) : ""].filter(Boolean).join("　")}
                       </div>
                     </div>
                     <span style={{ fontSize: "10.5px", fontWeight: 800, background: st[1], color: st[2], borderRadius: 10, padding: "3px 8px", flexShrink: 0 }}>{st[0]}</span>
                   </button>
+                  {reported && justReported?.storeId === s.place_id && justReported.hasEatIn && (
+                    <div style={{ margin: "0 0 4px 62px" }}><DetailAsk key={s.place_id} sent={detailSentId === s.place_id} onSend={d => handleDetailReport(s, d)} /></div>
+                  )}
                   {canQuick && (
                     reported ? (
                       <div style={{ margin: "0 0 10px 62px", fontSize: "11px", color: "#2d6a4f", fontWeight: 700 }}>✅ 投稿しました。ありがとうございます！</div>
