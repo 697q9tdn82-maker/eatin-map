@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { cache } from "react";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect } from "next/navigation";
 import EatInFinder from "../../EatInFinder";
 import AreaInfo from "../AreaInfo";
 import { AREAS } from "../../../lib/areas";
@@ -26,6 +26,9 @@ const loadArea = cache(getAreaData); // 同じリクエスト内でのデータ�
 function decodeSlug(raw) {
   try { return decodeURIComponent(raw); } catch { return raw; }
 }
+
+// ほぼ同じ場所のエリアにまとめた駅ページ（以前のURLで来た人を、まとめ先へ案内する）
+const MERGED = { "大門": "hamamatsucho", "肥後橋": "yodoyabashi" };
 
 export async function generateMetadata({ params }) {
   const slug = decodeSlug((await params).slug);
@@ -77,6 +80,7 @@ function chainSentence(chainCounts) {
 export default async function AreaPage({ params }) {
   const slug = decodeSlug((await params).slug);
   const area = AREAS[slug];
+  if (!area && MERGED[slug] && AREAS[MERGED[slug]]) permanentRedirect(`/area/${MERGED[slug]}`);
   if (!area) notFound();
   const st = stationName(area);
 
