@@ -8,6 +8,24 @@ export const metadata = {
   alternates: { canonical: "https://www.eatin-map.jp/guide/eatin-payment" },
 };
 
+// 申し込みリンク（A8などの提携が承認されたら、ここにURLを入れるだけで記事に申し込み欄が出る）
+// 空のあいだは、申し込み欄そのものを表示しない
+const JMB_PONTA_URL = "";
+const SMBC_NL_URL = "";
+
+function ApplyCard({ url, name, children }) {
+  if (!/^https:\/\//.test(url)) return null;
+  return (
+    <div style={{ ...card, textAlign: "center" }}>
+      <p style={{ fontSize: "15px", fontWeight: 800, color: "#1a1a1a", margin: "0 0 12px" }}>▼{name}の詳細・お申し込みはこちら</p>
+      <a href={url} target="_blank" rel="nofollow sponsored noopener noreferrer" style={{ display: "inline-block", padding: "12px 24px", borderRadius: 999, background: "#e63946", color: "#fff", fontSize: "14px", fontWeight: 700, textDecoration: "none" }}>
+        {name}の公式サイトを見る →
+      </a>
+      <p style={{ ...note, margin: "12px 0 0" }}>{children}</p>
+    </div>
+  );
+}
+
 const ul = { ...p, paddingLeft: 20, listStyleType: "disc" };
 const ol = { ...p, paddingLeft: 20, listStyleType: "decimal" };
 const note = { fontSize: "12.5px", color: "#777", margin: "0 0 10px", lineHeight: 1.9 };
@@ -162,16 +180,9 @@ export default function EatinPayment() {
         </ul>
       </div>
 
-      {/* JMBローソンPontaカードVisaの申し込みリンク：提携承認後に差し替える（今はプレースホルダー） */}
-      <div style={{ ...card, textAlign: "center" }}>
-        <p style={{ fontSize: "15px", fontWeight: 800, color: "#1a1a1a", margin: "0 0 12px" }}>▼JMBローソンPontaカードVisaの詳細・お申し込みはこちら</p>
-        <div style={{ display: "inline-block", padding: "12px 24px", borderRadius: 999, background: "#f3f3f3", color: "#999", fontSize: "14px", fontWeight: 700 }}>
-          【ここにJMBローソンPontaカードVisaの申し込みリンクを挿入】
-        </div>
-        <p style={{ ...note, margin: "12px 0 0" }}>
-          ※ポイントの付与条件・交換率・お申し込みの条件（18歳以上で、提携する金融機関に決済口座をお持ちの方など）は、お申し込み前に必ず公式サイトでご確認ください。
-        </p>
-      </div>
+      <ApplyCard url={JMB_PONTA_URL} name="JMBローソンPontaカードVisa">
+        ※ポイントの付与条件・交換率・お申し込みの条件（18歳以上で、提携する金融機関に決済口座をお持ちの方など）は、お申し込み前に必ず公式サイトでご確認ください。
+      </ApplyCard>
 
       <div style={card}>
         <h2 style={h2}>ファミリーマートを使うなら？おトクに使うための補完策</h2>
@@ -214,16 +225,9 @@ export default function EatinPayment() {
         </p>
       </div>
 
-      {/* 申し込みリンク：提携承認後に差し替える（今はプレースホルダー） */}
-      <div style={{ ...card, textAlign: "center" }}>
-        <p style={{ fontSize: "15px", fontWeight: 800, color: "#1a1a1a", margin: "0 0 12px" }}>▼三井住友カード（NL）の詳細・お申し込みはこちら</p>
-        <div style={{ display: "inline-block", padding: "12px 24px", borderRadius: 999, background: "#f3f3f3", color: "#999", fontSize: "14px", fontWeight: 700 }}>
-          【ここに申し込みリンクを挿入】
-        </div>
-        <p style={{ ...note, margin: "12px 0 0" }}>
-          ※還元率・対象店舗・特典内容などの詳細は、お申し込み前に必ず公式サイトでご確認ください。
-        </p>
-      </div>
+      <ApplyCard url={SMBC_NL_URL} name="三井住友カード（NL）">
+        ※還元率・対象店舗・特典内容などの詳細は、お申し込み前に必ず公式サイトでご確認ください。
+      </ApplyCard>
 
       <RelatedGuides current="/guide/eatin-payment" />
     </PageShell>
