@@ -1,17 +1,26 @@
 import Link from "next/link";
 import PageShell, { card, h2, p, linkStyle } from "../components/PageShell";
 import { fetchAllVerifications, aggregateEatIn, chainOf, MAJOR_CHAINS, formatJaDate, canonicalPlaceId } from "../../lib/eatin-data";
+import { getStoreStats } from "../../lib/stats";
+import STORE_SUMMARY from "../../data/generated/store-summary.json";
 
 // ============================================================
 // データレポート：コンビニのイートインはどれくらいある？
 // サイトに集まった投稿データを毎日自動集計する、このサイトだけの独自コンテンツ。
+//
+// 【数字の出し方の方針】
+// ・冒頭の「掲載店舗数」はトップページの「○店舗のイートイン情報を掲載中」と同じ数字にそろえる
+// ・チェーン同士の比較は「利用者が実際に確認した店」だけで行う（全チェーン同じ条件で比べられるのはこれだけ）
+// ・推定情報はチェーンによって量が大きく違うため、件数でチェーンを並べない（ローソンが多く見えてしまう）
+// ・ローソンだけは、全国の店舗に対する「イートインがあるとみられる割合」を補足で出す
+// ・サイトの方針どおり、データの具体的な出どころは書かない（「推定情報」と表現する）
 // ============================================================
 
 export const revalidate = 86400; // 1日1回作り直す
 
 export const metadata = {
   title: "コンビニのイートイン設置率レポート｜チェーン別・投稿データで調査｜コンビニイートインマップ",
-  description: "コンビニイートインマップに集まった投稿データを集計し、コンビニのイートイン設置率をチェーン別（セブン-イレブン・ファミリーマート・ローソン・ミニストップ）に調べました。毎日自動更新。",
+  description: "コンビニイートインマップに掲載中の店舗と、利用者が実際に訪れて確認した投稿データから、コンビニのイートイン設置率をチェーン別（セブン-イレブン・ファミリーマート・ローソン・ミニストップ）に調べました。毎日自動更新。",
   alternates: { canonical: "https://www.eatin-map.jp/report" },
 };
 
@@ -100,6 +109,13 @@ export default async function ReportPage() {
     s = null;
   }
   const today = formatJaDate(new Date().toISOString());
+  // トップページと同じ掲載店舗数（取れなかったときは投稿がある店の数で代用）
+  let listed = null;
+  try { listed = (await getStoreStats()).count; } catch { listed = null; }
+  // ローソン全店のうち、イートインがあるとみられる割合
+  const lawsonTotal = STORE_SUMMARY?.counts?.lawson || 0;
+  const lawsonEatIn = STORE_SUMMARY?.officialByChain?.lawson || 0;
+  const lawsonRate = lawsonTotal >= 1000 && lawsonEatIn > 0 ? pct(lawsonEatIn, lawsonTotal) : null;
 
   if (!s || s.storeCount === 0) {
     return (
@@ -109,7 +125,9 @@ export default async function ReportPage() {
     );
   }
 
-  const overall = pct(s.yesCount, s.storeCount);
+  const shownListed = listed ?? s.storeCount;
+  const estimated = Math.max(0, shownListed - s.humanStoreCount);
+  const chainRows = s.chains.filter(c => c.humanTotal > 0);
   const humanRate = pct(s.humanYesCount, s.humanStoreCount);
   const maxMonthly = Math.max(...s.monthly.map(([, n]) => n), 1);
   const majorRows = s.chains.filter(c => c.chain !== "その他" && c.humanTotal >= 10);
@@ -124,9 +142,10 @@ export default async function ReportPage() {
       <div style={card}>
         <h2 style={h2}>この記事の結論</h2>
         <ul style={{ ...p, paddingLeft: 20, listStyleType: "disc", margin: 0 }}>
-          <li>イートイン有無の情報がある<strong>{s.storeCount.toLocaleString()}店舗</strong>のうち、イートインありは<strong>{s.yesCount.toLocaleString()}店（{overall}%）</strong>。</li>
-          <li>ただし、利用者が実際に訪れて確認した{s.humanStoreCount.toLocaleString()}店に限ると、イートインありは<strong>{humanRate}%</strong>。{humanRate < 50 ? "都市部の駅前では「コンビニなら座れる」とは言えない。" : "利用者確認ベースでも半数以上の店で座れる。"}</li>
-          {bestHuman && <li>利用者確認ベースで設置率が最も高かったのは<strong>{bestHuman.chain}（{pct(bestHuman.humanYes, bestHuman.humanTotal)}%）</strong>。ただしチェーンより店舗ごとの差が大きい。</li>}
+          <li>当サイトでイートイン情報を掲載しているのは<strong>{shownListed.toLocaleString()}店舗</strong>。このうち利用者が実際に訪れて確認したのは<strong>{s.humanStoreCount.toLocaleString()}店</strong>、残りの{estimated.toLocaleString()}店は推定情報です。</li>
+          <li>利用者が確認した{s.humanStoreCount.toLocaleString()}店のうち、イートインがあったのは<strong>{s.humanYesCount.toLocaleString()}店（{humanRate}%）</strong>。{humanRate < 50 ? "都市部の駅前では、半分以上のコンビニに座る場所がありません。" : "都市部の駅前でも、座れない店は少なくありません。"}</li>
+          {bestHuman && <li>利用者確認ベースで設置率が最も高かったのは<strong>{bestHuman.chain}（{pct(bestHuman.humanYes, bestHuman.humanTotal)}%）</strong>。ただしどのチェーンにも「ある店」と「ない店」があります。</li>}
+          {lawsonRate && <li>ローソンは、全国約{(Math.round(lawsonTotal / 100) * 100).toLocaleString()}店のうち<strong>約{lawsonRate}%</strong>の店にイートインがあるとみられます。</li>}
           {s.seatMedian && <li>席数の投稿があった店の中央値は<strong>約{s.seatMedian}席</strong>。昼どきは満席になりやすい規模感。</li>}
         </ul>
       </div>
@@ -135,59 +154,65 @@ export default async function ReportPage() {
         <h2 style={h2}>調査の方法</h2>
         <p style={p}>
           コンビニイートインマップには、利用者が店舗を訪れて「イートインあった／なかった」を投稿する仕組みがあります。
-          このレポートは、その投稿{s.humanPosts.toLocaleString()}件と、投稿がない店舗について公開クチコミをAIが分析した推定{s.aiPosts.toLocaleString()}件、
-          合計{s.totalPosts.toLocaleString()}件のデータを店舗ごとにまとめて集計したものです。
+          このレポートでは、これまでに集まった利用者の投稿{s.humanPosts.toLocaleString()}件を店舗ごとにまとめ、チェーン別の設置率を計算しました。
+          1つの店舗に複数の投稿がある場合は多数決で判定しています。
+        </p>
+        <p style={p}>
+          サイトでは、まだ投稿がない店舗も推定情報で「たぶんあり（要確認）」などと表示しています。
+          ただし推定情報はチェーンによって量や精度に差があるため、<strong>チェーン同士の比較には使わず、利用者が確認した店舗だけで比べています</strong>。
         </p>
         <p style={{ ...p, margin: 0 }}>
-          1つの店舗に複数の投稿がある場合は多数決で判定し、利用者の投稿がある店舗ではAI推定よりも利用者の投稿を優先しています。
-          対象は東京・大阪のオフィス街を中心とした都市部の店舗で、全国のコンビニ全体を代表する数字ではない点にご注意ください。
+          利用者が確認した店舗は東京・大阪のオフィス街を中心とした都市部に偏っており、全国のコンビニ全体を代表する数字ではない点にご注意ください。
         </p>
       </div>
 
       <div style={card}>
-        <h2 style={h2}>全体：イートインがあるのは{overall}%</h2>
+        <h2 style={h2}>利用者が確認した店では、イートインがあるのは{humanRate}%</h2>
         <div style={{ display: "flex", height: 26, borderRadius: 8, overflow: "hidden", margin: "6px 0 10px" }}>
-          <div style={{ width: `${overall}%`, background: "#0077b6", color: "#fff", fontSize: "12px", fontWeight: 800, display: "flex", alignItems: "center", paddingLeft: 8 }}>あり {overall}%</div>
-          <div style={{ flex: 1, background: "#ddd", color: "#555", fontSize: "12px", fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "flex-end", paddingRight: 8 }}>なし {100 - overall}%</div>
+          <div style={{ width: `${humanRate}%`, background: "#0077b6", color: "#fff", fontSize: "12px", fontWeight: 800, display: "flex", alignItems: "center", paddingLeft: 8, whiteSpace: "nowrap" }}>あり {humanRate}%</div>
+          <div style={{ flex: 1, background: "#ddd", color: "#555", fontSize: "12px", fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "flex-end", paddingRight: 8 }}>なし {100 - humanRate}%</div>
         </div>
         <p style={p}>
-          全体ではイートインありが{s.yesCount.toLocaleString()}店、なしが{(s.storeCount - s.yesCount).toLocaleString()}店でした。
-          一方、利用者が実際に確認した店舗だけで見ると、イートインありは{s.humanYesCount.toLocaleString()}店／{s.humanStoreCount.toLocaleString()}店（{humanRate}%）まで下がります。
+          利用者が実際に訪れて確認した{s.humanStoreCount.toLocaleString()}店のうち、イートインありは{s.humanYesCount.toLocaleString()}店、なしは{(s.humanStoreCount - s.humanYesCount).toLocaleString()}店でした。
         </p>
         <p style={{ ...p, margin: 0 }}>
-          この差が生まれるのは、AI推定が「クチコミでイートインに触れられている店」を拾いやすく、イートインがある店ほど推定データに入りやすいためと考えられます。
-          実態に近いのは利用者確認ベースの数字で、{humanRate < 50 ? <><strong>駅前のコンビニに入っても、座れる店は半分以下</strong>というのが当サイトのデータから見える姿です。</> : <>当サイトのデータでは<strong>半数以上の店で座れる</strong>結果になっていますが、店舗による差は大きいままです。</>}
-          小型の駅前店やオフィスビル内の店は売り場面積が限られ、イートインを置かない（または撤去した）ケースが多いことも背景にありそうです。
+          {humanRate < 50 ? <><strong>駅前のコンビニに入っても、座れる店は半分以下</strong>というのが当サイトのデータから見える実態です。</> : <>駅前でも座れない店は少なくありません。</>}
+          小型の駅前店やオフィスビル内の店は売り場面積が限られ、イートインを置かない（または撤去した）ケースが多いことが背景にありそうです。
+          出かける前にマップで確認しておくと、「座れなかった」を減らせます。
         </p>
       </div>
 
       <div style={card}>
         <h2 style={h2}>チェーン別のイートイン設置率</h2>
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 420 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 360 }}>
             <thead>
               <tr>
                 <th style={th}>チェーン</th>
-                <th style={th}>調査店舗</th>
+                <th style={th}>利用者が確認した店</th>
                 <th style={th}>イートインあり</th>
-                <th style={th}>利用者確認のみ</th>
               </tr>
             </thead>
             <tbody>
-              {s.chains.map(c => (
+              {chainRows.map(c => (
                 <tr key={c.chain}>
                   <td style={{ ...td, fontWeight: 700 }}>{c.chain}</td>
-                  <td style={td}>{c.total}店</td>
-                  <td style={td}>{c.yes}店（{pct(c.yes, c.total)}%）</td>
-                  <td style={td}>{c.humanTotal > 0 ? `${c.humanYes}/${c.humanTotal}店（${pct(c.humanYes, c.humanTotal)}%）` : "—"}</td>
+                  <td style={td}>{c.humanTotal}店</td>
+                  <td style={td}>{c.humanYes}店（{pct(c.humanYes, c.humanTotal)}%）</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
         <p style={{ ...p, marginTop: 12 }}>
-          「利用者確認のみ」は、AI推定を除き、実際に訪れた人の投稿がある店舗だけで計算した設置率です。調査店舗が少ないチェーンは誤差が大きいため参考程度に見てください。
+          どのチェーンも、利用者が実際に訪れて確認した店舗だけで計算しています。確認した店舗が少ないチェーンは誤差が大きいため参考程度にご覧ください。
         </p>
+        {lawsonRate && (
+          <p style={{ ...p, marginTop: 0 }}>
+            なお、ローソンについては全国の店舗の情報もあり、全国約{(Math.round(lawsonTotal / 100) * 100).toLocaleString()}店のうち約{(Math.round(lawsonEatIn / 100) * 100).toLocaleString()}店（<strong>約{lawsonRate}%</strong>）にイートインがあるとみられます。
+            都市部の駅前に限った上の表の数字とは、対象の店舗が違う点にご注意ください。
+          </p>
+        )}
         <p style={{ ...p, margin: 0 }}>
           チェーンによって多少の差はあるものの、どのチェーンでも「ある店」と「ない店」が混在しています。
           イートインの有無は本部の方針だけでなく、店舗の広さや立地、オーナーの判断で決まるため、
@@ -197,12 +222,12 @@ export default async function ReportPage() {
 
       {s.bothCount >= 10 && (
         <div style={card}>
-          <h2 style={h2}>AI推定はどれくらい当たる？</h2>
+          <h2 style={h2}>推定情報はどれくらい当たる？</h2>
           <p style={{ ...p, margin: 0 }}>
-            AI推定と利用者の投稿の両方がある{s.bothCount}店舗で判定を比べると、一致したのは{s.agreeCount}店（{pct(s.agreeCount, s.bothCount)}%）でした。
-            クチコミは数年前の情報を含むことがあり、イートインを撤去・休止した店では推定が外れやすくなります。
-            当サイトがAI推定に「（AI推定）」と明記し、利用者の投稿があればそちらを優先しているのはこのためです。
-            AI推定の店に行ったら、ぜひ実際の状況を投稿してください。
+            推定情報と利用者の投稿の両方がある{s.bothCount}店舗で判定を比べると、一致したのは{s.agreeCount}店（{pct(s.agreeCount, s.bothCount)}%）でした。
+            推定は数年前の情報をもとにしていることがあり、イートインを撤去・休止した店では外れやすくなります。
+            当サイトが推定の店を「たぶんあり（要確認）」のように区別し、利用者の投稿があればそちらを優先しているのはこのためです。
+            推定の店に行ったら、ぜひ実際の状況を投稿してください。
           </p>
         </div>
       )}
