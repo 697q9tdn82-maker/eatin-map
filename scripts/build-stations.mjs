@@ -17,7 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHAINS, distanceMeters } from "../lib/store-core.js";
+import { CHAINS, distanceMeters, DETAIL_COMMENT } from "../lib/store-core.js";
 import { HANDPICKED_AREAS } from "../lib/areas.js";
 import { AUTO_STATIONS as PREVIOUS } from "../data/stations.js";
 
@@ -55,7 +55,7 @@ const res = await fetch(`https://firestore.googleapis.com/v1/projects/${PROJECT}
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ structuredQuery: {
     from: [{ collectionId: "verifications" }],
-    select: { fields: ["placeId", "hasEatIn", "source", "createdAt"].map(f => ({ fieldPath: f })) },
+    select: { fields: ["placeId", "hasEatIn", "source", "comment", "createdAt"].map(f => ({ fieldPath: f })) },
   } }),
 });
 if (!res.ok) {
@@ -71,7 +71,7 @@ if (rows.length < 100) {
 // 店ごとに人の投稿で多数決 → 有無が決まった店（あり・なし）の集合
 const votes = new Map();
 for (const f of rows) {
-  if (f.source?.stringValue === "ai") continue;
+  if (f.source?.stringValue === "ai" || f.comment?.stringValue === DETAIL_COMMENT) continue;
   const pid = f.placeId?.stringValue;
   const has = f.hasEatIn?.booleanValue;
   if (!pid || typeof has !== "boolean") continue;
